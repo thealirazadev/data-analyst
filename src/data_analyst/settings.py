@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from pathlib import Path
 
-from teamcore import secret
+from teamcore import local_database, secret
 
 from .database import Database, connect
 
@@ -31,10 +30,4 @@ def open_database(env: Mapping[str, str] | None = None) -> Database:
 
 def state_database(env: Mapping[str, str] | None = None) -> str:
     """Where the API keeps its own state (rate limits): never the database being analysed."""
-    env = _env(env)
-    url = secret("DATABASE_URL", env)
-    if url:
-        return url
-    path = Path(env.get("ANALYST_STATE_DB", "var/analyst-state.db"))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return str(path)
+    return local_database("ANALYST_STATE_DB", "var/analyst-state.db", env)

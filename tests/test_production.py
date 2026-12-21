@@ -170,6 +170,40 @@ def test_a_role_that_can_write_is_refused() -> None:
         build_demo_postgres(POSTGRES, schema="bad name")
 
 
+def test_postgres_numeric_values_are_plain_numbers(pg: PostgresDatabase) -> None:
+    """AVG of integers and ROUND are NUMERIC in Postgres; the analysis needs numbers."""
+    from data_analyst.stats import Describe, run_step
+
+    result = pg.query(
+        "SELECT channel, AVG(id) AS ids, ROUND(AVG(total)::numeric, 2) AS average"
+        " FROM orders GROUP BY channel ORDER BY channel"
+    )
+    assert all(isinstance(row["average"], float) for row in result.rows)
+    assert all(isinstance(row["ids"], float) for row in result.rows)
+    described = run_step(result.rows, Describe(op="describe", column="average"))
+    assert described["n"] == len(result.rows)
+
+
+def test_postgres_reconnects_after_the_server_drops_connections(pg: PostgresDatabase) -> None:
+    assert pg.query("SELECT COUNT(*) AS n FROM orders").rows == [{"n": 2500}]
+    with psycopg.connect(POSTGRES, autocommit=True) as admin:
+        admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s", (ROLE,)
+        )
+    assert pg.query("SELECT COUNT(*) AS n FROM orders").rows == [{"n": 2500}]
+    assert pg.ping()
+
+
+def test_postgres_queries_run_in_parallel(pg: PostgresDatabase) -> None:
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    started = time.perf_counter()
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda _: pg._run("SELECT pg_sleep(0.4)"), range(3)))
+    assert time.perf_counter() - started < 1.0  # three at once, not one after another
+
+
 def test_fan_out_check_on_postgres(pg: PostgresDatabase) -> None:
     issue = fan_out(pg, INFLATED)
     assert issue is not None and "inflated" in issue

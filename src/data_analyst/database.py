@@ -4,6 +4,10 @@
    no row locks), known tables only, no dangerous functions, and a row limit is added or lowered.
 2. The session is read-only: SQLite opens the file with ``mode=ro`` and ``PRAGMA query_only``;
    Postgres sessions start with ``default_transaction_read_only`` and a ``statement_timeout``.
+   Postgres connections come from a small pool, checked before use and replaced when the server
+   drops them, so a database restart heals itself and questions don't queue on one connection.
+   ``NUMERIC`` values (``SUM`` of integers, ``AVG``, ``ROUND``, money columns) come back as
+   floats, like every other number.
 3. Below the session, the database itself refuses writes: a SQLite authorizer allows reads only,
    and on Postgres the connecting role must hold no write privilege on any table (checked when
    connecting; see ``PostgresDatabase``). So even a query that slipped past the parser could not
@@ -18,6 +22,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -298,54 +303,71 @@ class PostgresDatabase(Database):
         max_rows: int = 5000,
         timeout: float = 10.0,
         allow_writable_role: bool = False,
+        pool_size: int = 4,
     ) -> None:
         import psycopg
+        from psycopg_pool import ConnectionPool, PoolTimeout
 
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema):
             raise ValueError(f"invalid schema name {schema!r}")
         self.schema, self.max_rows, self.timeout = schema, max_rows, timeout
         self._psycopg = psycopg
-        self._lock = threading.Lock()
+        self._unavailable = (psycopg.OperationalError, PoolTimeout)
         options = (
             f"-c default_transaction_read_only=on -c statement_timeout={int(timeout * 1000)}"
             f" -c search_path={schema} -c idle_in_transaction_session_timeout=60000"
         )
         url = url.replace("postgresql+psycopg://", "postgresql://", 1)
-        self._conn = psycopg.connect(url, options=options, autocommit=True, connect_timeout=10)
-        writable = self.writable_tables()
-        if writable and not allow_writable_role:
-            self._conn.close()
-            raise PermissionError(
-                "the database role can write to "
-                + ", ".join(writable[:5])
-                + "; connect with a read-only role (see PostgresDatabase)"
-            )
-        self.tables = self._introspect()
+        self._pool = ConnectionPool(
+            url,
+            min_size=1,
+            max_size=max(1, pool_size),
+            kwargs={"options": options, "autocommit": True, "connect_timeout": 10},
+            check=ConnectionPool.check_connection,  # replace connections the server dropped
+            timeout=max(timeout, 5.0),
+            name="analyst",
+            open=True,
+        )
+        try:
+            writable = self.writable_tables()
+            if writable and not allow_writable_role:
+                raise PermissionError(
+                    "the database role can write to "
+                    + ", ".join(writable[:5])
+                    + "; connect with a read-only role (see PostgresDatabase)"
+                )
+            self.tables = self._introspect()
+        except BaseException:
+            self._pool.close()
+            raise
+
+    def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        with self._pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
 
     def close(self) -> None:
-        self._conn.close()
+        self._pool.close()
 
     def ping(self) -> bool:
         try:
-            with self._lock:
-                self._conn.execute("SELECT 1").fetchone()
-        except self._psycopg.Error:
+            self._execute("SELECT 1")
+        except (self._psycopg.Error, *self._unavailable):
             return False
         return True
 
     def writable_tables(self) -> list[str]:
-        rows = self._conn.execute(
+        rows = self._execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = %s"
             " AND has_table_privilege(quote_ident(table_schema) || '.' || quote_ident(table_name),"
             " 'INSERT, UPDATE, DELETE, TRUNCATE') ORDER BY table_name",
             (self.schema,),
-        ).fetchall()
+        )
         return [r[0] for r in rows]
 
     def _introspect(self) -> dict[str, Table]:
         # information_schema hides constraints from roles that can only SELECT, so primary keys
         # come from pg_index.
-        rows = self._conn.execute(
+        rows = self._execute(
             """
             SELECT c.table_name, c.column_name, c.data_type,
                    COALESCE((
@@ -364,35 +386,43 @@ class PostgresDatabase(Database):
             ORDER BY c.table_name, c.ordinal_position
             """,
             (self.schema,),
-        ).fetchall()
+        )
         columns: dict[str, list[Column]] = {}
         for table, column, data_type, pk in rows:
             columns.setdefault(table, []).append(Column(column, data_type, bool(pk)))
         tables = {}
         for name, cols in columns.items():
-            found = self._conn.execute(
+            found = self._execute(
                 "SELECT reltuples::bigint FROM pg_class WHERE oid = to_regclass(%s)",
                 (f'"{self.schema}"."{name}"',),
-            ).fetchone()
-            count = found[0] if found else None
+            )
+            count = found[0][0] if found else None
             if count is None or count < 0:  # never analysed: count it
                 quoted = '"' + name.replace('"', '""') + '"'
-                exact = self._conn.execute(f"SELECT count(*) FROM {quoted}").fetchone()  # noqa: S608
-                count = exact[0] if exact else 0
+                exact = self._execute(f"SELECT count(*) FROM {quoted}")  # noqa: S608
+                count = exact[0][0] if exact else 0
             tables[name.lower()] = Table(name, cols, int(count), implicit_key=None)
         return tables
 
     def _run(self, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
         errors = self._psycopg.errors
-        with self._lock:
-            try:
-                cursor = self._conn.execute(sql)
+        try:
+            with self._pool.connection() as conn:
+                cursor = conn.execute(sql)
                 rows = cursor.fetchall()
-            except errors.QueryCanceled as exc:
-                raise UnsafeSQL(f"query ran longer than {self.timeout}s") from exc
-            except self._psycopg.Error as exc:
-                raise QueryFailed(str(exc).strip()) from exc
-        return [d.name for d in cursor.description or []], rows
+                columns = [d.name for d in cursor.description or []]
+        except errors.QueryCanceled as exc:
+            raise UnsafeSQL(f"query ran longer than {self.timeout}s") from exc
+        except self._unavailable as exc:
+            raise QueryFailed(f"the database is unavailable: {exc}") from exc
+        except self._psycopg.Error as exc:
+            raise QueryFailed(str(exc).strip()) from exc
+        return columns, [tuple(_plain(v) for v in row) for row in rows]
+
+
+def _plain(value: Any) -> Any:
+    """NUMERIC arrives as Decimal; the analysis steps and JSON want plain numbers."""
+    return float(value) if isinstance(value, Decimal) else value
 
 
 def connect(target: str | Path, **options: Any) -> Database:
