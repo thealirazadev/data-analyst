@@ -3,10 +3,14 @@
 The critic combines deterministic checks (join fan-out, truncation, small samples, numbers in the
 summary that the findings do not contain) with a model reviewer. Anything it finds triggers one
 revision; whatever is still wrong after that is shown to the reader as a caveat, not hidden.
+
+Queries and checks run in a worker thread, so a slow query never stalls the server's other
+questions.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Literal
 
@@ -61,7 +65,8 @@ class Answer(BaseModel):
 
 QUERY = Agent(
     "query",
-    """Write one SQLite SELECT that answers the question from the schema. Aggregate in SQL
+    """Write one SELECT that answers the question from the schema, in the SQL dialect the schema
+names (SQLite or Postgres). Aggregate in SQL
 (GROUP BY) rather than returning raw rows. When joining a one-to-many table, aggregate the many
 side in a subquery first so totals are not counted twice. Read-only; one statement.""",
     SQLQuery,
@@ -142,7 +147,7 @@ class Analyst:
             query = await QUERY.run(ctx, prompt)
             try:
                 with self.tracer.span("sql") as span:
-                    result = self.db.query(query.sql)
+                    result = await asyncio.to_thread(self.db.query, query.sql)
                     span.set(
                         sql=result.sql, rows=len(result.rows), seconds=round(result.seconds, 3)
                     )
@@ -152,7 +157,7 @@ class Analyst:
                 continue
             findings = await self._analyse(ctx, question, result)
             summary = (await WRITER.run(ctx, self._context(question, result, findings))).summary
-            blocking, advisory = self._checks(result, findings, summary)
+            blocking, advisory = await asyncio.to_thread(self._checks, result, findings, summary)
             critique = await CRITIC.run(
                 ctx,
                 self._context(question, result, findings)

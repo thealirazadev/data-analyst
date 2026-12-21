@@ -1,12 +1,17 @@
 # Decisions
 
-## The core is vendored
+## The core is vendored, and checked for drift
 
 Each agent system lives in its own repository so it can be read, run and deployed alone. They
-share `teamcore` (about 600 lines). It is copied into `src/teamcore` rather than installed from
-another repository, so CI and Docker builds never depend on a second repo being reachable or
-public. The copies are identical; a change is made once and copied to all five. Publishing it as
-a package is the next step once its API settles.
+share `teamcore`. It is copied into `src/teamcore` (tests in `tests/core`) rather than installed
+from another repository, so CI and Docker builds never depend on a second repo being reachable or
+public. A published package was weighed and set aside for now: it would add a release step and a
+second repository to every change, for code that changes together with the teams that use it.
+
+Copies are kept identical by a check, not by hope. `tests/core/core.sha256` records a checksum of
+every core file and `tests/core/test_vendored.py` fails CI if a copy differs. Change the core in
+one repository, run `python scripts/sync_core.py --record`, then `python scripts/sync_core.py
+../<other repo>` for each of the others.
 
 ## Models propose, code decides
 
@@ -83,3 +88,42 @@ pile-up that times out for everyone.
 
 The demo database is generated from a seed, so SQLite and Postgres hold identical rows and CI
 runs the full eval set on both.
+
+## Retries only when repeating is harmless
+
+Every outbound call (model, Shopify, HubSpot, job boards, search, GitHub) goes through one retry
+policy in `teamcore.http`. Reads and other idempotent calls retry 429s, 5xx, timeouts and dropped
+connections with backoff, jitter and `Retry-After`. A `POST` that creates something is retried
+only when it provably never took effect (the connection failed, or the server answered 429): after
+a timeout or a 5xx it may already exist, and a second copy (a duplicate CRM record, note or pull
+request) is worse than a reported error. Calls that are safe to repeat say so with
+`idempotent=True`.
+
+## Sign-ins are throttled per client address
+
+Rate limits and failed sign-ins are counted per client address, never per credential: keyed by
+the token, every wrong guess would start a fresh bucket. After 10 failed sign-ins in 5 minutes an
+address gets 429, even with a correct token, counted in the database so it holds across replicas.
+Behind a reverse proxy, start uvicorn with `--forwarded-allow-ips` (or `FORWARDED_ALLOW_IPS`) set
+to the proxy's address so the real client address is used.
+
+## Nothing blocks the event loop
+
+SQLAlchemy and the stores are synchronous. Routes that touch them are plain functions, which
+FastAPI runs in its thread pool; async code that needs the database (pipelines, the rate-limit
+check) calls it through a worker thread. One slow query never stalls every other request.
+
+## Lists are paged, startup is race-free, clients are closed
+
+Every list endpoint takes `limit` (at most 500) and `offset`. Tables are created through
+`teamcore.create_tables`, which holds a Postgres advisory lock, so several workers starting at
+once can't race to create the same table. HTTP clients, pools and engines are closed when the
+service shuts down.
+
+## Postgres through a pool, numbers as numbers
+
+Postgres connections come from a small pool (`psycopg_pool`), checked before use and replaced when
+the server drops them, so a database restart heals itself and questions run in parallel rather
+than queueing on one connection. `NUMERIC` values (`AVG` of integers, `ROUND`, money columns)
+arrive as `Decimal`; they are converted to floats so the analysis steps treat them as numbers.
+The query agent is told which SQL dialect it is writing for.
