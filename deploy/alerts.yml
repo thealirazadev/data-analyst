@@ -1,0 +1,51 @@
+groups:
+  - name: model-calls
+    rules:
+      - alert: ModelErrorRateHigh
+        expr: |
+          sum(rate(llm_calls{outcome="error"}[5m]))
+            / clamp_min(sum(rate(llm_calls[5m])), 1e-9) > 0.10
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 10% of model calls are failing"
+          description: "Check the provider's status and the LLM_* settings; work is being escalated or skipped meanwhile."
+      - alert: ModelInvalidOutputHigh
+        expr: |
+          sum(rate(llm_calls{outcome="invalid"}[15m]))
+            / clamp_min(sum(rate(llm_calls[15m])), 1e-9) > 0.20
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Over 20% of replies fail schema validation"
+          description: "A model or prompt change is producing malformed output."
+      - alert: ModelLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(llm_duration_bucket[10m]))) > 30
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "p95 model latency above 30s"
+      - alert: TokenSpendSpike
+        expr: sum(rate(llm_tokens[1h])) > 3 * sum(rate(llm_tokens[1h] offset 1d))
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Token use is 3x yesterday's"
+  - name: analyst
+    rules:
+      - alert: QuestionsGoingUnanswered
+        expr: |
+          sum(rate(events{event="question_answered",status="no_answer"}[30m]))
+            / clamp_min(sum(rate(events{event="question_answered"}[30m])), 1e-9) > 0.3
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Over 30% of questions end without an answer"
+          description: "The model, the schema or the database may have changed; read the caveats on recent answers."
+      - alert: AnalystBusy
+        expr: sum(rate(events{event="ask_rejected"}[5m])) > 0.2
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Questions are being turned away as busy"
+          description: "Raise ANALYST_MAX_CONCURRENT or add workers, within your model budget."

@@ -1,16 +1,22 @@
-"""Read-only access to the database, enforced three times over.
+"""Read-only access to the database, enforced three times over, on SQLite or Postgres.
 
-1. ``check_sql`` parses the query with sqlglot: one statement, SELECT only, known tables only,
-   no dangerous functions, and a row limit is added or lowered.
-2. The connection is opened read-only (``mode=ro``) with ``PRAGMA query_only``.
-3. A SQLite authorizer refuses anything but reads, so even a query that slipped past the parser
-   could not write, attach a file or load an extension. A progress handler enforces a timeout.
+1. ``check_sql`` parses the query with sqlglot: one statement, SELECT only (no ``SELECT INTO``,
+   no row locks), known tables only, no dangerous functions, and a row limit is added or lowered.
+2. The session is read-only: SQLite opens the file with ``mode=ro`` and ``PRAGMA query_only``;
+   Postgres sessions start with ``default_transaction_read_only`` and a ``statement_timeout``.
+3. Below the session, the database itself refuses writes: a SQLite authorizer allows reads only,
+   and on Postgres the connecting role must hold no write privilege on any table (checked when
+   connecting; see ``PostgresDatabase``). So even a query that slipped past the parser could not
+   write, read files or load an extension.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
+import threading
 import time
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +26,21 @@ from sqlglot import exp
 from sqlglot.errors import ErrorLevel
 
 DENIED_FUNCTIONS = frozenset({"load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"})
+# Postgres functions that read files, run SQL from a string (which would bypass the table check),
+# change settings, write sequences or reach other servers.
+POSTGRES_DENIED = frozenset(
+    {
+        "set_config",
+        "current_setting",
+        "nextval",
+        "setval",
+        "ts_stat",
+        "dblink",
+        "dblink_exec",
+        "copy",
+    }
+)
+_POSTGRES_DENIED_PATTERN = re.compile(r"^(pg_|lo_|dblink|txid_)|_to_xml(schema)?$|^query_to_xml")
 WRITE_NODES: tuple[type[exp.Expression], ...] = (
     exp.Insert,
     exp.Update,
@@ -37,11 +58,18 @@ WRITE_NODES: tuple[type[exp.Expression], ...] = (
     exp.Commit,
     exp.Rollback,
     exp.Set,
+    exp.Into,
+    exp.Lock,
+    exp.Copy,
 )
 
 
 class UnsafeSQL(Exception):
     """The query is not a single read-only SELECT over allowed tables."""
+
+
+class QueryFailed(Exception):
+    """The database rejected or failed a query that passed the checks (a typo, a type error)."""
 
 
 @dataclass(frozen=True)
@@ -57,16 +85,27 @@ class Table:
     columns: list[Column]
     rows: int
 
+    implicit_key: str | None = "rowid"
+
     @property
-    def key(self) -> str:
+    def key(self) -> str | None:
+        """A column that identifies a row, for the fan-out check; None when there isn't one."""
         keys = [c.name for c in self.columns if c.primary_key]
-        return keys[0] if len(keys) == 1 else "rowid"
+        return keys[0] if len(keys) == 1 else self.implicit_key
 
 
-def check_sql(sql: str, tables: set[str], max_rows: int) -> str:
+def _denied(name: str, dialect: str) -> bool:
+    if name in DENIED_FUNCTIONS:
+        return True
+    return dialect == "postgres" and (
+        name in POSTGRES_DENIED or bool(_POSTGRES_DENIED_PATTERN.search(name))
+    )
+
+
+def check_sql(sql: str, tables: set[str], max_rows: int, dialect: str = "sqlite") -> str:
     """Return a safe, limited version of ``sql`` or raise UnsafeSQL."""
     try:
-        statements = [s for s in sqlglot.parse(sql, read="sqlite") if s is not None]
+        statements = [s for s in sqlglot.parse(sql, read=dialect) if s is not None]
     except sqlglot.errors.ParseError as exc:
         raise UnsafeSQL(f"could not parse SQL: {exc}") from exc
     if len(statements) != 1:
@@ -78,9 +117,12 @@ def check_sql(sql: str, tables: set[str], max_rows: int) -> str:
         if isinstance(node, WRITE_NODES):
             raise UnsafeSQL(f"{node.key.upper()} is not allowed")
         if isinstance(node, exp.Func):
-            name = (node.name if isinstance(node, exp.Anonymous) else node.key).lower()
-            if name in DENIED_FUNCTIONS:
-                raise UnsafeSQL(f"function {name} is not allowed")
+            names = {node.key.lower(), (node.name or "").lower()}
+            if isinstance(node, exp.Anonymous):
+                names = {(node.name or "").lower()}
+            for name in names:
+                if name and _denied(name, dialect):
+                    raise UnsafeSQL(f"function {name} is not allowed")
     ctes = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
         name = table.name.lower()
@@ -96,7 +138,7 @@ def check_sql(sql: str, tables: set[str], max_rows: int) -> str:
         tree = tree.limit(max_rows, copy=False) if current is None else _set_limit(tree, max_rows)
     try:
         # Raise rather than silently drop syntax the generator cannot express (CTE column lists).
-        return tree.sql(dialect="sqlite", unsupported_level=ErrorLevel.RAISE)
+        return tree.sql(dialect=dialect, unsupported_level=ErrorLevel.RAISE)
     except sqlglot.errors.UnsupportedError as exc:
         raise UnsafeSQL(f"rewrite the query without this syntax: {exc}") from exc
 
@@ -127,13 +169,61 @@ class QueryResult:
     seconds: float
 
 
-class Database:
+class Database(ABC):
+    """A read-only database the analyst may query. Use :func:`connect` to open one."""
+
+    dialect: str = "sqlite"
+    max_rows: int
+    timeout: float
+    tables: dict[str, Table]
+
+    @abstractmethod
+    def _run(self, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+        """Execute already-checked SQL; raise UnsafeSQL on timeout, QueryFailed on errors."""
+
+    @abstractmethod
+    def close(self) -> None: ...
+
+    @abstractmethod
+    def ping(self) -> bool: ...
+
+    def schema_text(self) -> str:
+        lines = []
+        for table in self.tables.values():
+            cols = ", ".join(
+                f"{c.name} {c.type}{' PRIMARY KEY' if c.primary_key else ''}" for c in table.columns
+            )
+            lines.append(f"{table.name} ({table.rows} rows): {cols}")
+        return f"Dialect: {self.dialect}\n" + "\n".join(lines)
+
+    def query(self, sql: str) -> QueryResult:
+        safe = check_sql(sql, set(self.tables), self.max_rows, self.dialect)
+        started = time.perf_counter()
+        columns, rows = self._run(safe)
+        return QueryResult(
+            columns,
+            [dict(zip(columns, row, strict=True)) for row in rows],
+            safe,
+            len(rows) >= self.max_rows,
+            time.perf_counter() - started,
+        )
+
+    def count(self, sql: str) -> tuple[int, int]:
+        """Run a two-number COUNT query built by the critic (checked like any other)."""
+        _, rows = self._run(check_sql(sql, set(self.tables), 1, self.dialect))
+        return int(rows[0][0]), int(rows[0][1])
+
+
+class SQLiteDatabase(Database):
+    dialect = "sqlite"
+
     def __init__(self, path: str | Path, *, max_rows: int = 5000, timeout: float = 10.0) -> None:
         self.path = Path(path)
         if not self.path.is_file():
             raise FileNotFoundError(self.path)
         self.max_rows = max_rows
         self.timeout = timeout
+        self._lock = threading.Lock()
         self._conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
         self._conn.execute("PRAGMA query_only = ON")
         self.tables = self._introspect()
@@ -141,6 +231,14 @@ class Database:
 
     def close(self) -> None:
         self._conn.close()
+
+    def ping(self) -> bool:
+        try:
+            with self._lock:
+                self._conn.execute("SELECT 1").fetchone()
+        except sqlite3.Error:
+            return False
+        return True
 
     def _introspect(self) -> dict[str, Table]:
         names = [
@@ -161,39 +259,145 @@ class Database:
             tables[name.lower()] = Table(name, columns, int(count))
         return tables
 
-    def schema_text(self) -> str:
-        lines = []
-        for table in self.tables.values():
-            cols = ", ".join(
-                f"{c.name} {c.type}{' PRIMARY KEY' if c.primary_key else ''}" for c in table.columns
-            )
-            lines.append(f"{table.name} ({table.rows} rows): {cols}")
-        return "\n".join(lines)
-
-    def query(self, sql: str) -> QueryResult:
-        safe = check_sql(sql, set(self.tables), self.max_rows)
+    def _run(self, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
         deadline = time.monotonic() + self.timeout
-        self._conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
-        started = time.perf_counter()
-        try:
-            cursor = self._conn.execute(safe)
-            rows = cursor.fetchall()
-        except sqlite3.DatabaseError as exc:
-            if time.monotonic() > deadline:
-                raise UnsafeSQL(f"query ran longer than {self.timeout}s") from exc
-            raise
-        finally:
-            self._conn.set_progress_handler(None, 0)
-        columns = [d[0] for d in cursor.description or []]
-        return QueryResult(
-            columns,
-            [dict(zip(columns, row, strict=True)) for row in rows],
-            safe,
-            len(rows) >= self.max_rows,
-            time.perf_counter() - started,
-        )
+        with self._lock:
+            self._conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+            try:
+                cursor = self._conn.execute(sql)
+                rows = cursor.fetchall()
+            except sqlite3.DatabaseError as exc:
+                if time.monotonic() > deadline:
+                    raise UnsafeSQL(f"query ran longer than {self.timeout}s") from exc
+                raise QueryFailed(str(exc)) from exc
+            finally:
+                self._conn.set_progress_handler(None, 0)
+        return [d[0] for d in cursor.description or []], rows
 
-    def count(self, sql: str) -> tuple[int, int]:
-        """Run a two-number COUNT query built by the critic (already safe by construction)."""
-        row = self._conn.execute(check_sql(sql, set(self.tables), 1)).fetchone()
-        return int(row[0]), int(row[1])
+
+class PostgresDatabase(Database):
+    """A Postgres schema, read through a role that can only read.
+
+    Every session is opened with ``default_transaction_read_only=on``, a ``statement_timeout``
+    and ``search_path`` set to ``schema``. On connect the role's privileges are checked: if it can
+    insert, update, delete or truncate any table in the schema, connecting fails unless
+    ``allow_writable_role`` is set. Create a dedicated role, for example::
+
+        CREATE ROLE analyst_ro LOGIN PASSWORD '...';
+        GRANT USAGE ON SCHEMA public TO analyst_ro;
+        GRANT SELECT ON ALL TABLES IN SCHEMA public TO analyst_ro;
+    """
+
+    dialect = "postgres"
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        schema: str = "public",
+        max_rows: int = 5000,
+        timeout: float = 10.0,
+        allow_writable_role: bool = False,
+    ) -> None:
+        import psycopg
+
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema):
+            raise ValueError(f"invalid schema name {schema!r}")
+        self.schema, self.max_rows, self.timeout = schema, max_rows, timeout
+        self._psycopg = psycopg
+        self._lock = threading.Lock()
+        options = (
+            f"-c default_transaction_read_only=on -c statement_timeout={int(timeout * 1000)}"
+            f" -c search_path={schema} -c idle_in_transaction_session_timeout=60000"
+        )
+        url = url.replace("postgresql+psycopg://", "postgresql://", 1)
+        self._conn = psycopg.connect(url, options=options, autocommit=True, connect_timeout=10)
+        writable = self.writable_tables()
+        if writable and not allow_writable_role:
+            self._conn.close()
+            raise PermissionError(
+                "the database role can write to "
+                + ", ".join(writable[:5])
+                + "; connect with a read-only role (see PostgresDatabase)"
+            )
+        self.tables = self._introspect()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def ping(self) -> bool:
+        try:
+            with self._lock:
+                self._conn.execute("SELECT 1").fetchone()
+        except self._psycopg.Error:
+            return False
+        return True
+
+    def writable_tables(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = %s"
+            " AND has_table_privilege(quote_ident(table_schema) || '.' || quote_ident(table_name),"
+            " 'INSERT, UPDATE, DELETE, TRUNCATE') ORDER BY table_name",
+            (self.schema,),
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def _introspect(self) -> dict[str, Table]:
+        # information_schema hides constraints from roles that can only SELECT, so primary keys
+        # come from pg_index.
+        rows = self._conn.execute(
+            """
+            SELECT c.table_name, c.column_name, c.data_type,
+                   COALESCE((
+                       SELECT bool_or(i.indisprimary) FROM pg_index i
+                       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                       WHERE i.indrelid = to_regclass(
+                               quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))
+                         AND a.attname = c.column_name
+                   ), false) AS pk
+            FROM information_schema.columns c
+            JOIN information_schema.tables tb
+              ON tb.table_schema = c.table_schema AND tb.table_name = c.table_name
+            WHERE c.table_schema = %s AND tb.table_type = 'BASE TABLE'
+              AND has_table_privilege(
+                    quote_ident(c.table_schema) || '.' || quote_ident(c.table_name), 'SELECT')
+            ORDER BY c.table_name, c.ordinal_position
+            """,
+            (self.schema,),
+        ).fetchall()
+        columns: dict[str, list[Column]] = {}
+        for table, column, data_type, pk in rows:
+            columns.setdefault(table, []).append(Column(column, data_type, bool(pk)))
+        tables = {}
+        for name, cols in columns.items():
+            found = self._conn.execute(
+                "SELECT reltuples::bigint FROM pg_class WHERE oid = to_regclass(%s)",
+                (f'"{self.schema}"."{name}"',),
+            ).fetchone()
+            count = found[0] if found else None
+            if count is None or count < 0:  # never analysed: count it
+                quoted = '"' + name.replace('"', '""') + '"'
+                exact = self._conn.execute(f"SELECT count(*) FROM {quoted}").fetchone()  # noqa: S608
+                count = exact[0] if exact else 0
+            tables[name.lower()] = Table(name, cols, int(count), implicit_key=None)
+        return tables
+
+    def _run(self, sql: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+        errors = self._psycopg.errors
+        with self._lock:
+            try:
+                cursor = self._conn.execute(sql)
+                rows = cursor.fetchall()
+            except errors.QueryCanceled as exc:
+                raise UnsafeSQL(f"query ran longer than {self.timeout}s") from exc
+            except self._psycopg.Error as exc:
+                raise QueryFailed(str(exc).strip()) from exc
+        return [d.name for d in cursor.description or []], rows
+
+
+def connect(target: str | Path, **options: Any) -> Database:
+    """A Postgres URL (``postgresql://...``) or the path of a SQLite file."""
+    text = str(target)
+    if text.startswith(("postgresql://", "postgres://", "postgresql+psycopg://")):
+        return PostgresDatabase(text.replace("postgres://", "postgresql://", 1), **options)
+    return SQLiteDatabase(text, **options)

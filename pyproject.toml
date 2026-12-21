@@ -6,9 +6,17 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
+    "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
+    "opentelemetry-api>=1.28,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.28,<2",
+    "opentelemetry-sdk>=1.28,<2",
+    "psycopg[binary]>=3.2,<4",
     "pydantic>=2.10,<3",
+    "python-multipart>=0.0.18",
+    "sqlalchemy>=2.0.36,<3",
     "sqlglot>=26,<28",
+    "uvicorn>=0.32,<1",
 ]
 
 [project.scripts]
@@ -22,6 +30,7 @@ dev = [
     "respx>=0.22,<1",
     "ruff>=0.14,<1",
     "mypy>=1.18,<2",
+    "httpx2>=2.18.1",
 ]
 
 [build-system]
@@ -44,6 +53,7 @@ known-first-party = ["data_analyst", "teamcore"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "RUF012"]
+"load/**" = ["S311"]
 
 [tool.mypy]
 strict = true

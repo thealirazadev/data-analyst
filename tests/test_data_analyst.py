@@ -8,7 +8,7 @@ import pytest
 from data_analyst import cli
 from data_analyst.charts import ChartSpec, chart_problems, html_page, vega_lite
 from data_analyst.checks import fan_out, small_groups, truncated, unsupported_numbers
-from data_analyst.database import Database, UnsafeSQL, check_sql
+from data_analyst.database import Database, SQLiteDatabase, UnsafeSQL, check_sql
 from data_analyst.demo import build_demo
 from data_analyst.evaluation import THRESHOLDS, evaluate
 from data_analyst.pipeline import Analyst
@@ -38,7 +38,7 @@ def demo_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def db(demo_path: Path) -> Iterator[Database]:
-    database = Database(demo_path)
+    database = SQLiteDatabase(demo_path)
     yield database
     database.close()
 
@@ -96,10 +96,10 @@ def test_query_and_schema(db: Database) -> None:
 
 
 def test_truncation_and_timeout(demo_path: Path) -> None:
-    small = Database(demo_path, max_rows=10)
+    small = SQLiteDatabase(demo_path, max_rows=10)
     assert small.query("SELECT * FROM orders").truncated
     small.close()
-    slow = Database(demo_path, timeout=0.05)
+    slow = SQLiteDatabase(demo_path, timeout=0.05)
     try:
         with pytest.raises(UnsafeSQL, match="longer than"):
             slow.query(
@@ -114,7 +114,7 @@ def test_truncation_and_timeout(demo_path: Path) -> None:
 
 def test_missing_db(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        Database(tmp_path / "none.db")
+        SQLiteDatabase(tmp_path / "none.db")
 
 
 ROWS = [

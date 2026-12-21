@@ -8,7 +8,6 @@ revision; whatever is still wrong after that is shown to the reader as a caveat,
 from __future__ import annotations
 
 import json
-import sqlite3
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -28,7 +27,7 @@ from teamcore import (
 
 from .charts import ChartSpec, chart_problems, vega_lite
 from .checks import fan_out, small_groups, truncated, unsupported_numbers
-from .database import Database, QueryResult, UnsafeSQL
+from .database import Database, QueryFailed, QueryResult, UnsafeSQL
 from .stats import AnalysisPlan, StepError, run_step
 
 
@@ -147,7 +146,7 @@ class Analyst:
                     span.set(
                         sql=result.sql, rows=len(result.rows), seconds=round(result.seconds, 3)
                     )
-            except (UnsafeSQL, sqlite3.Error) as exc:
+            except (UnsafeSQL, QueryFailed) as exc:
                 feedback = [f"the query was rejected or failed: {exc}"]
                 state = {"sql": query.sql, "error": str(exc)}
                 continue

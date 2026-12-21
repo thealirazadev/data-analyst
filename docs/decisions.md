@@ -52,3 +52,34 @@ t-test written in plain Python, so the numbers in an answer come from code.
 
 Rather than guess whether a join double-counts, the critic counts base-table rows before and
 after the joins. If sums or averages over base columns would be inflated, the work goes back.
+
+## Postgres through a role that can only read
+
+The parser and a read-only session are the first two layers; the third has to be something the
+model's SQL cannot talk its way past. On SQLite that is the authorizer. On Postgres it is the
+database's own privileges: the analyst checks at connect time that its role cannot insert,
+update, delete or truncate anything in the schema, and refuses to start if it can. A superuser
+URL in the config is an easy mistake; this makes it a loud one.
+
+## SQL inside strings is denied
+
+Postgres has functions that run a query given as text (`query_to_xml`, `ts_stat`, `dblink`).
+The table allowlist only sees the outer query, so those functions are denied by name, along with
+everything under `pg_*` and `lo_*` (files, settings, server state).
+
+## The API's state lives elsewhere
+
+Rate-limit counters need a writable database, and the analysed database must never be written
+to. They are kept apart: `DATABASE_URL` (or a local SQLite file) for the API's state,
+`ANALYST_DATABASE_URL` for the data.
+
+## Busy is an answer
+
+Each question costs several model calls. A per-process cap on questions in flight bounds spend
+and database load; callers past it wait briefly, then get 503 with `Retry-After` instead of a
+pile-up that times out for everyone.
+
+## Same data, same answers
+
+The demo database is generated from a seed, so SQLite and Postgres hold identical rows and CI
+runs the full eval set on both.

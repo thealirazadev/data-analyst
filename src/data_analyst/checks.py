@@ -21,7 +21,7 @@ _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?%?")
 
 
 def fan_out(db: Database, sql: str) -> str | None:
-    tree = parse_one(sql, read="sqlite")
+    tree = parse_one(sql, read=db.dialect)
     select = tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
     if select is None or not select.args.get("joins"):
         return None
@@ -43,6 +43,8 @@ def fan_out(db: Database, sql: str) -> str | None:
     if not any(on_base(c) for a in aggregates for c in a.find_all(exp.Column)):
         return None
     key = table.key
+    if key is None:  # no single-column key to count distinct rows by
+        return None
     probe = select.copy()
     probe.set("group", None)
     probe.set("order", None)
@@ -51,7 +53,7 @@ def fan_out(db: Database, sql: str) -> str | None:
     count = exp.Count(this=exp.Star())
     distinct = exp.Count(this=exp.Distinct(expressions=[exp.column(key, table=alias)]))
     probe.set("expressions", [count, distinct])
-    rows, unique = db.count(probe.sql(dialect="sqlite"))
+    rows, unique = db.count(probe.sql(dialect=db.dialect))
     if rows > unique:
         return (
             f"joins repeat {base_table.name} rows ({rows} rows for {unique} {base_table.name}),"

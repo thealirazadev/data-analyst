@@ -1,0 +1,64 @@
+# Copy .env.example to .env and set LLM_*, ANALYST_API_TOKEN, POSTGRES_PASSWORD and
+# ANALYST_RO_PASSWORD first.
+#   docker compose up --build -d postgres
+#   docker compose run --rm data-analyst demo-db \
+#       --postgres postgresql://analytics:$POSTGRES_PASSWORD@postgres:5432/analytics --grant-to analyst_ro
+#   docker compose up --build                               # the API, reading as analyst_ro
+#   docker compose --profile observability up --build       # plus collector and Prometheus
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      ANALYST_RO_PASSWORD: ${ANALYST_RO_PASSWORD:?set ANALYST_RO_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  data-analyst:
+    build: .
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    env_file: .env
+    environment:
+      ANALYST_DATABASE_URL: postgresql://analyst_ro:${ANALYST_RO_PASSWORD}@postgres:5432/analytics
+      ANALYST_STATE_DB: /app/var/analyst-state.db
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"  # loopback only; put a reverse proxy with TLS in front
+    volumes:
+      - analyst-var:/app/var
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  otel-collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.116.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.1.0
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+volumes:
+  postgres-data:
+  analyst-var:
