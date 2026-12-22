@@ -8,7 +8,7 @@ import pytest
 from data_analyst import cli
 from data_analyst.charts import ChartSpec, chart_problems, html_page, vega_lite
 from data_analyst.checks import fan_out, small_groups, truncated, unsupported_numbers
-from data_analyst.database import Database, SQLiteDatabase, UnsafeSQL, check_sql
+from data_analyst.database import Database, QueryFailed, SQLiteDatabase, UnsafeSQL, check_sql
 from data_analyst.demo import build_demo
 from data_analyst.evaluation import THRESHOLDS, evaluate
 from data_analyst.pipeline import Analyst
@@ -116,6 +116,14 @@ def test_a_path_with_uri_characters_still_opens_that_file_read_only(tmp_path: Pa
     finally:
         db.close()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["sales #1?.db"]
+
+
+def test_repeated_column_names_are_refused_not_collapsed(db: Database) -> None:
+    with pytest.raises(QueryFailed, match="duplicate column names"):
+        db.query("SELECT o.id, c.id FROM orders o JOIN customers c ON c.id = o.customer_id")
+    assert db.query(
+        "SELECT o.id, c.id AS customer FROM orders o JOIN customers c ON c.id = o.customer_id"
+    ).columns == ["id", "customer"]
 
 
 def test_connection_is_read_only_even_without_the_parser(db: Database) -> None:

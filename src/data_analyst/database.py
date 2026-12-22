@@ -232,6 +232,9 @@ class Database(ABC):
         safe = check_sql(sql, set(self.tables), self.max_rows, self.dialect)
         started = time.perf_counter()
         columns, rows = self._run(safe)
+        if duplicates := sorted({c for c in columns if columns.count(c) > 1}):
+            # Rows are dicts by column name: a repeated name would silently drop a column.
+            raise QueryFailed(f"duplicate column names {duplicates}; give each column an alias")
         return QueryResult(
             columns,
             [dict(zip(columns, row, strict=True)) for row in rows],
