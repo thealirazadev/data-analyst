@@ -79,6 +79,33 @@ def test_guard_limits() -> None:
     assert "WITH t AS" in check_sql("WITH t AS (SELECT * FROM orders) SELECT * FROM t", TABLES, 5)
 
 
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+def test_a_cte_only_shadows_a_table_where_it_is_in_scope(dialect: str) -> None:
+    allowed = [
+        "WITH t AS (SELECT * FROM orders), u AS (SELECT * FROM t) SELECT * FROM u",
+        "WITH orders AS (SELECT * FROM orders) SELECT * FROM orders",
+        "WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 3)"
+        " SELECT * FROM n",
+        "WITH RECURSIVE t AS (SELECT * FROM u), u AS (SELECT * FROM orders) SELECT * FROM t",
+        "SELECT * FROM (WITH t AS (SELECT * FROM orders) SELECT * FROM t) AS x",
+    ]
+    for sql in allowed:
+        check_sql(sql, TABLES, 10, dialect)
+    # An outer query never sees a CTE by that name; without RECURSIVE, Postgres doesn't let a
+    # CTE's own body or the CTEs before it see it either (SQLite does).
+    refused = [
+        "SELECT * FROM (WITH secrets AS (SELECT 1 AS a) SELECT * FROM secrets) AS x, secrets"
+    ]
+    if dialect == "postgres":
+        refused += [
+            "WITH pg_roles AS (SELECT * FROM pg_roles) SELECT * FROM pg_roles",
+            "WITH t AS (SELECT * FROM u), u AS (SELECT * FROM orders) SELECT * FROM t",
+        ]
+    for sql in refused:
+        with pytest.raises(UnsafeSQL, match="unknown table"):
+            check_sql(sql, TABLES, 10, dialect)
+
+
 def test_connection_is_read_only_even_without_the_parser(db: Database) -> None:
     with pytest.raises(sqlite3.DatabaseError):
         db._conn.execute("DELETE FROM orders")

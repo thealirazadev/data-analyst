@@ -126,6 +126,7 @@ async def test_eval_set_passes_on_postgres(postgres: str) -> None:
         "SELECT table_to_xml_and_xmlschema('other.secrets', true, false, '')",
         "SELECT schema_to_xml_and_xmlschema('other', true, false, '')",
         "SELECT ts_rewrite('a'::tsquery, 'SELECT v, v FROM other.secrets')",
+        "WITH pg_settings AS (SELECT * FROM pg_settings) SELECT * FROM pg_settings",
     ],
 )
 def test_postgres_parser_refuses(sql: str) -> None:

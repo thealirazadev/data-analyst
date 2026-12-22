@@ -130,12 +130,11 @@ def check_sql(sql: str, tables: set[str], max_rows: int, dialect: str = "sqlite"
             for name in names:
                 if name and _denied(name, dialect):
                     raise UnsafeSQL(f"function {name} is not allowed")
-    ctes = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
     for table in tree.find_all(exp.Table):
         name = table.name.lower()
         if table.args.get("db") or table.args.get("catalog"):
             raise UnsafeSQL(f"schema-qualified table {table.sql()} is not allowed")
-        if name not in tables and name not in ctes:
+        if name not in tables and not _names_a_cte(table, dialect):
             raise UnsafeSQL(f"unknown table {table.name}")
     limit = tree.args.get("limit")
     current = None
@@ -148,6 +147,32 @@ def check_sql(sql: str, tables: set[str], max_rows: int, dialect: str = "sqlite"
         return tree.sql(dialect=dialect, unsupported_level=ErrorLevel.RAISE)
     except sqlglot.errors.UnsupportedError as exc:
         raise UnsafeSQL(f"rewrite the query without this syntax: {exc}") from exc
+
+
+def _names_a_cte(table: exp.Table, dialect: str) -> bool:
+    """Whether ``table`` refers to a CTE in scope where it appears, as the database resolves it.
+
+    A CTE is visible in its own query's body and to the CTEs after it; in a recursive WITH (any
+    WITH on SQLite) to every CTE in the list, itself included. Anywhere else the name is a real
+    table, which may be a catalog view: ``WITH pg_roles AS (SELECT * FROM pg_roles)`` reads
+    ``pg_catalog.pg_roles``.
+    """
+    name = table.name.lower()
+    node: exp.Expression = table
+    while (parent := node.parent) is not None:
+        if isinstance(parent, exp.With):
+            ctes = parent.expressions
+            if parent.args.get("recursive") or dialect == "sqlite":
+                visible = ctes
+            else:
+                visible = ctes[: next((i for i, cte in enumerate(ctes) if cte is node), 0)]
+        else:
+            with_ = parent.args.get("with")
+            visible = with_.expressions if isinstance(with_, exp.With) and with_ is not node else []
+        if any(cte.alias_or_name.lower() == name for cte in visible):
+            return True
+        node = parent
+    return False
 
 
 def _set_limit(tree: exp.Query, value: int) -> exp.Query:
