@@ -256,7 +256,9 @@ class SQLiteDatabase(Database):
         self.max_rows = max_rows
         self.timeout = timeout
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
+        # as_uri() percent-encodes the path: a raw "#" or "?" in it would cut off "mode=ro".
+        uri = f"{self.path.resolve().as_uri()}?mode=ro"
+        self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         self._conn.execute("PRAGMA query_only = ON")
         self.tables = self._introspect()
         self._conn.set_authorizer(_authorizer)

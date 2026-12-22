@@ -106,6 +106,18 @@ def test_a_cte_only_shadows_a_table_where_it_is_in_scope(dialect: str) -> None:
             check_sql(sql, TABLES, 10, dialect)
 
 
+def test_a_path_with_uri_characters_still_opens_that_file_read_only(tmp_path: Path) -> None:
+    path = build_demo(tmp_path / "sales #1?.db")
+    db = SQLiteDatabase(path)
+    try:
+        assert "orders" in db.tables
+        with pytest.raises(sqlite3.DatabaseError):
+            db._conn.execute("CREATE TABLE x (a)")
+    finally:
+        db.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["sales #1?.db"]
+
+
 def test_connection_is_read_only_even_without_the_parser(db: Database) -> None:
     with pytest.raises(sqlite3.DatabaseError):
         db._conn.execute("DELETE FROM orders")
