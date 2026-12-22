@@ -305,7 +305,11 @@ def test_charts() -> None:
     spec = vega_lite(ChartSpec(kind="line", x="region", y="revenue", color="region"), rows)
     assert spec["encoding"]["x"]["type"] == "temporal" and spec["data"]["values"] == rows
     page = html_page("<b>Q</b>", "S", spec | {"title": "</script><script>alert(1)"}, ["c<1>"])
-    assert "&lt;b&gt;Q" in page and "<\\/script>" in page and "c&lt;1&gt;" in page
+    assert "&lt;b&gt;Q" in page and "\\u003c/script>" in page and "c&lt;1&gt;" in page
+    data = spec | {"data": {"values": [{"region": "<!--<script>", "revenue": 1}]}}
+    script = html_page("Q", "S", data, []).split("vegaEmbed('#chart', ")[1]
+    assert "<" not in script.split("</script>")[0]
+    assert json.loads(script.split(");</script>")[0])["data"] == data["data"]
     assert "vegaEmbed" not in html_page("Q", "S", None, [])
 
 

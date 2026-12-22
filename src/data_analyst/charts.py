@@ -84,7 +84,9 @@ def html_page(title: str, summary: str, chart: dict[str, Any] | None, caveats: l
     script = ""
     if chart is not None:
         body += '<div id="chart" style="width:100%"></div>'
-        payload = json.dumps(chart).replace("</", "<\\/")
+        # No "<" at all inside the script: "</script>" would end it early, and "<!--" followed
+        # by "<script" in a data value would keep our own "</script>" from closing it.
+        payload = json.dumps(chart).replace("<", "\\u003c")
         script = (
             '<script src="https://cdn.jsdelivr.net/npm/vega@5"></script>'
             '<script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>'
