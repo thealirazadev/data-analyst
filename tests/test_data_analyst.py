@@ -326,6 +326,15 @@ async def test_model_failure_gives_no_answer(db: Database) -> None:
     assert answer.status == "no_answer" and "down" in answer.caveats[0]
 
 
+async def test_a_failed_chart_keeps_the_answer(db: Database) -> None:
+    mock = next(c for c in CASES if c["id"] == "answered-first-pass")["input"]["mock"]
+    script = {k: list(v) for k, v in mock.items()}
+    script["visualization"] = [LLMError("model unavailable")]
+    answer = await Analyst(ScriptedLLM(script), db).ask("Which region brings in the most revenue?")
+    assert answer.status == "answered" and answer.findings and answer.chart is None
+    assert any("no chart" in c and "unavailable" in c for c in answer.caveats)
+
+
 async def test_empty_result_skips_analysis_and_chart(db: Database) -> None:
     llm = ScriptedLLM(
         {

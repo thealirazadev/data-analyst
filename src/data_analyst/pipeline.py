@@ -188,6 +188,13 @@ class Analyst:
         summary = state["summary"]
         if unsupported_numbers(summary, state["findings"], result.rows):
             summary = _fallback_summary(state["findings"])
+        caveats = list(dict.fromkeys(state["issues"]))
+        try:
+            chart = await self._chart(ctx, question, result)
+        except (AgentOutputError, BudgetExceeded, LLMError) as exc:
+            # The chart is optional: a failure here must not throw away a checked answer.
+            chart = None
+            caveats.append(f"no chart: {exc}")
         return Answer(
             question=question,
             status="answered",
@@ -196,8 +203,8 @@ class Analyst:
             preview=result.rows[:20],
             findings=state["findings"],
             summary=summary,
-            caveats=list(dict.fromkeys(state["issues"])),
-            chart=await self._chart(ctx, question, result),
+            caveats=caveats,
+            chart=chart,
             attempts=tries,
         )
 
