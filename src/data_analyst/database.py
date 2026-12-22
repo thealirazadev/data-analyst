@@ -356,6 +356,17 @@ class PostgresDatabase(Database):
             open=True,
         )
         try:
+            # A pooler can drop startup options (PgBouncer with ignore_startup_parameters), which
+            # would silently leave sessions writable and queries unbounded.
+            [(read_only, statement_timeout)] = self._execute(
+                "SELECT current_setting('transaction_read_only'),"
+                " current_setting('statement_timeout')"
+            )
+            if read_only != "on" or statement_timeout in ("0", ""):
+                raise PermissionError(
+                    "the session did not start read-only with a statement timeout; connect to"
+                    " Postgres directly or let the pooler pass the options startup parameter"
+                )
             writable = self.writable_tables()
             if writable and not allow_writable_role:
                 raise PermissionError(

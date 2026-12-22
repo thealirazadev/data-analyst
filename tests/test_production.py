@@ -174,6 +174,16 @@ def test_a_role_that_can_write_is_refused() -> None:
         build_demo_postgres(POSTGRES, schema="bad name")
 
 
+@pytest.mark.parametrize("settings", [("off", "2s"), ("on", "0")])
+def test_a_session_without_its_startup_options_is_refused(
+    postgres: str, monkeypatch: pytest.MonkeyPatch, settings: tuple[str, str]
+) -> None:
+    """What a pooler that drops the options startup parameter would leave behind."""
+    monkeypatch.setattr(PostgresDatabase, "_execute", lambda self, sql, params=(): [settings])
+    with pytest.raises(PermissionError, match="did not start read-only"):
+        PostgresDatabase(postgres, schema=SCHEMA)
+
+
 def test_postgres_numeric_values_are_plain_numbers(pg: PostgresDatabase) -> None:
     """AVG of integers and ROUND are NUMERIC in Postgres; the analysis needs numbers."""
     from data_analyst.stats import Describe, run_step
