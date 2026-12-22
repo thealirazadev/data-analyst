@@ -113,7 +113,9 @@ def check_sql(sql: str, tables: set[str], max_rows: int, dialect: str = "sqlite"
     """Return a safe, limited version of ``sql`` or raise UnsafeSQL."""
     try:
         statements = [s for s in sqlglot.parse(sql, read=dialect) if s is not None]
-    except sqlglot.errors.ParseError as exc:
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as exc:
+        # TokenError: an unterminated string, identifier or comment. Either way the model gets
+        # the message back and another try, rather than the question failing.
         raise UnsafeSQL(f"could not parse SQL: {exc}") from exc
     if len(statements) != 1:
         raise UnsafeSQL("exactly one statement is allowed")

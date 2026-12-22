@@ -65,6 +65,9 @@ TABLES = {"orders", "customers"}
         "SELECT * FROM main.orders",
         "SELECT * FROM sqlite_master",
         "SELEC nonsense FROM",
+        "SELECT 'unterminated FROM orders",
+        'SELECT "unterminated FROM orders',
+        "SELECT * FROM orders /* unterminated",
     ],
 )
 def test_guard_refuses(sql: str) -> None:
