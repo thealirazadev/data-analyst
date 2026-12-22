@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlglot import exp, parse_one
 
-from .database import Database, QueryResult
+from .database import Database, QueryFailed, QueryResult, UnsafeSQL
 
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?%?")
 
@@ -29,7 +29,9 @@ def fan_out(db: Database, sql: str) -> str | None:
     if not aggregates:
         return None
     base = select.args.get("from")
-    base_table = base.find(exp.Table) if base else None
+    # Only a table named directly in FROM: a table inside a FROM subquery is not visible to the
+    # probe below by its name, and that subquery's rows are not the table's rows anyway.
+    base_table = base.this if base is not None and isinstance(base.this, exp.Table) else None
     if base_table is None or base_table.name.lower() not in db.tables:
         return None
     # Only aggregates over the base table's columns are inflated by its rows repeating.
@@ -53,7 +55,10 @@ def fan_out(db: Database, sql: str) -> str | None:
     count = exp.Count(this=exp.Star())
     distinct = exp.Count(this=exp.Distinct(expressions=[exp.column(key, table=alias)]))
     probe.set("expressions", [count, distinct])
-    rows, unique = db.count(probe.sql(dialect=db.dialect))
+    try:
+        rows, unique = db.count(probe.sql(dialect=db.dialect))
+    except (QueryFailed, UnsafeSQL):  # a check that can't run must not sink the answer
+        return None
     if rows > unique:
         return (
             f"joins repeat {base_table.name} rows ({rows} rows for {unique} {base_table.name}),"

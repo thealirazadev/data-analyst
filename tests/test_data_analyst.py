@@ -243,6 +243,26 @@ def test_fan_out_detection(db: Database) -> None:
     )
 
 
+def test_fan_out_skips_what_it_cannot_probe(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A FROM subquery hides its table's name from the probe; the check stands aside rather than
+    failing the whole question."""
+    nested = (
+        "SELECT region, SUM(total) FROM (SELECT customer_id, total FROM orders) AS o"
+        " JOIN customers c ON c.id = o.customer_id GROUP BY region"
+    )
+    assert fan_out(db, db.query(nested).sql) is None
+
+    def failing(sql: str) -> tuple[int, int]:
+        raise QueryFailed("probe failed")
+
+    monkeypatch.setattr(db, "count", failing)
+    bad = (
+        "SELECT c.region, SUM(o.total) FROM orders o JOIN order_items i ON i.order_id = o.id"
+        " JOIN customers c ON c.id = o.customer_id GROUP BY c.region"
+    )
+    assert fan_out(db, bad) is None
+
+
 def test_other_checks(db: Database) -> None:
     assert truncated(db.query("SELECT 1 AS x FROM orders LIMIT 5")) is None
     findings = [
