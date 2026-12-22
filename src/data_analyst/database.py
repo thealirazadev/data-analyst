@@ -239,7 +239,7 @@ class Database(ABC):
             raise QueryFailed(f"duplicate column names {duplicates}; give each column an alias")
         return QueryResult(
             columns,
-            [dict(zip(columns, row, strict=True)) for row in rows],
+            [dict(zip(columns, (_cell(v) for v in row), strict=True)) for row in rows],
             safe,
             len(rows) >= self.max_rows,
             time.perf_counter() - started,
@@ -463,6 +463,14 @@ class PostgresDatabase(Database):
         except self._psycopg.Error as exc:
             raise QueryFailed(str(exc).strip()) from exc
         return columns, [tuple(_plain(v) for v in row) for row in rows]
+
+
+def _cell(value: Any) -> Any:
+    """Binary values (BLOB, bytea) as a short placeholder: raw bytes can't go into the JSON
+    answer, the prompts or a chart, and are no use to the analysis steps."""
+    if isinstance(value, bytes | bytearray | memoryview):
+        return f"<{len(value)} bytes>"
+    return value
 
 
 def _plain(value: Any) -> Any:

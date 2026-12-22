@@ -11,7 +11,7 @@ from data_analyst.checks import fan_out, small_groups, truncated, unsupported_nu
 from data_analyst.database import Database, QueryFailed, SQLiteDatabase, UnsafeSQL, check_sql
 from data_analyst.demo import build_demo
 from data_analyst.evaluation import THRESHOLDS, evaluate
-from data_analyst.pipeline import Analyst
+from data_analyst.pipeline import Analyst, Answer
 from data_analyst.stats import (
     CompareMeans,
     Correlation,
@@ -73,6 +73,23 @@ TABLES = {"orders", "customers"}
 def test_guard_refuses(sql: str) -> None:
     with pytest.raises(UnsafeSQL):
         check_sql(sql, TABLES, 100)
+
+
+def test_binary_values_become_placeholders(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "files.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE files (id INTEGER PRIMARY KEY, data BLOB)")
+        conn.execute("INSERT INTO files VALUES (1, ?)", (bytes([0xFF, 0xFE, 0, 0x80]),))
+    conn.close()
+    db = SQLiteDatabase(path)
+    try:
+        rows = db.query("SELECT id, data FROM files").rows
+    finally:
+        db.close()
+    assert rows == [{"id": 1, "data": "<4 bytes>"}]
+    Answer(question="q", status="answered", preview=rows).model_dump_json()  # serialisable
 
 
 def test_guard_limits() -> None:
