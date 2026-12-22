@@ -117,10 +117,9 @@ check) calls it through a worker thread. One slow query never stalls every other
 
 ## Lists are paged, startup is race-free, clients are closed
 
-Every list endpoint takes `limit` (at most 500) and `offset`. Tables are created through
-`teamcore.create_tables`, which holds a Postgres advisory lock, so several workers starting at
-once can't race to create the same table. HTTP clients, pools and engines are closed when the
-service shuts down.
+Every list endpoint takes `limit` (at most 500) and `offset`. Schemas are migrated under a lock
+(next section), so several workers starting at once can't race to create the same table. HTTP
+clients, pools and engines are closed when the service shuts down.
 
 ## Postgres through a pool, numbers as numbers
 
@@ -129,3 +128,27 @@ the server drops them, so a database restart heals itself and questions run in p
 than queueing on one connection. `NUMERIC` values (`AVG` of integers, `ROUND`, money columns)
 arrive as `Decimal`; they are converted to floats so the analysis steps treat them as numbers.
 The query agent is told which SQL dialect it is writing for.
+
+## Schemas change through migrations
+
+Tables used to be created with `create_all`, which adds missing tables but never changes one that
+exists: a new column would silently be missing on every existing deployment. The core's tables
+(approvals, rate limit windows) have an Alembic history in `src/teamcore/migrations` with its own
+version table. It is part of the vendored core, identical in every repository. This team has no
+tables of its own yet; a team history would sit next to its code with its own version table, as in
+the other agent repos.
+
+Stores migrate on first use (`DB_AUTO_MIGRATE`, on by default): on Postgres in one transaction under
+an advisory lock, so replicas starting together take turns and the rest find nothing to do; on
+SQLite through a lock file next to the database. Where the application's database role should not
+change the schema, set `DB_AUTO_MIGRATE=false`, run `data-analyst db upgrade` as a release step, and
+stores refuse to start against an older schema instead of failing on a missing column later.
+`data-analyst db check` exits non-zero when a migration is pending.
+
+The first revision of each history creates only missing tables, so databases made by `create_all`
+before this change are taken over with no manual step. Tests build each schema from its migrations
+on SQLite and Postgres and fail if the result differs from the table definitions in code, so a model
+change without its migration can't merge.
+
+The database being analysed is never migrated or changed: `data-analyst db` works only on the
+API's own state database (`ANALYST_STATE_DB` or `DATABASE_URL`).

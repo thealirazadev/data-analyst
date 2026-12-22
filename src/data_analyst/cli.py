@@ -1,4 +1,4 @@
-"""The ``data-analyst`` command line: demo-db, ask, serve, eval.
+"""The ``data-analyst`` command line: demo-db, ask, serve, eval, db.
 
 Environment (see .env.example): ``LLM_*`` for the model; ``ANALYST_DATABASE_URL`` for Postgres
 (a read-only role) or ``ANALYST_DB`` for a SQLite file (default var/demo.db); ``ANALYST_API_TOKEN``
@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from teamcore import JSONLExporter, LLMSettings, Tracer, configure
+from teamcore import JSONLExporter, LLMSettings, Tracer, configure, make_engine, schema
 
 from . import settings
 from .charts import html_page
@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--workers", type=int, default=1)
     sub.add_parser("eval", help="run the offline eval set")
+    schema.add_cli(sub)
     args = parser.parse_args(argv)
 
     if args.command == "demo-db":
@@ -67,6 +68,14 @@ def main(argv: list[str] | None = None) -> int:
         for failure in failures:
             print(f"FAIL {failure}", file=sys.stderr)
         return 1 if failures else 0
+
+    if args.command == "db":
+        # The API's own state (rate limits); the analysed database is never changed.
+        engine = make_engine(settings.state_database())
+        try:
+            return schema.run_cli(args, engine, (schema.CORE,))
+        finally:
+            engine.dispose()
 
     configure("data-analyst")
     db = settings.open_database()

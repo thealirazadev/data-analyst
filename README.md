@@ -154,6 +154,9 @@ every repo); `scripts/sync_core.py` records a change and copies it across.
 - **Storage on SQLite or Postgres.** Every store uses SQLAlchemy Core. `DATABASE_URL` takes a
   SQLite path for one host or a `postgresql://` URL for anything shared; CI runs the store tests on
   both.
+- **Schema migrations.** Alembic histories for the core's tables, applied on first use under a lock
+  or as a release step with `data-analyst db upgrade` (`DB_AUTO_MIGRATE=false`). Tests fail if the
+  migrations and the table definitions disagree.
 - **Budgets and caps.** Every run has a cap on model calls (and optionally tokens); revise loops
   have fixed caps on top. The model client caps in-flight calls per process.
 - **Retries where they belong.** Model and third-party HTTP calls retry 429s, 5xx and timeouts

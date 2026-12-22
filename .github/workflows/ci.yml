@@ -59,6 +59,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker build -t data-analyst .
       - run: docker run --rm data-analyst eval
+      - run: docker run --rm -e ANALYST_STATE_DB=/tmp/check.db data-analyst db upgrade
 
   audit:
     runs-on: ubuntu-latest
