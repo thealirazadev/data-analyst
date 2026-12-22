@@ -68,9 +68,10 @@ URL in the config is an easy mistake; this makes it a loud one.
 
 ## SQL inside strings is denied
 
-Postgres has functions that run a query given as text (`query_to_xml`, `ts_stat`, `dblink`).
-The table allowlist only sees the outer query, so those functions are denied by name, along with
-everything under `pg_*` and `lo_*` (files, settings, server state).
+Postgres has functions that run a query or read a table named in text (`query_to_xml`,
+`table_to_xml_and_xmlschema` and the rest of the `*_to_xml*` family, `ts_stat`, `ts_rewrite`,
+`dblink`). The table allowlist only sees the outer query, so those functions are denied by name,
+along with everything under `pg_*` and `lo_*` (files, settings, server state).
 
 ## The API's state lives elsewhere
 

@@ -25,8 +25,9 @@ flowchart LR
   known tables, with no `SELECT INTO`, no row locks, no schema-qualified names and no dangerous
   functions, and adds or lowers a row limit; syntax the rewrite would silently drop is refused.
   On Postgres the denied functions include everything that reads files, changes settings, writes
-  sequences or runs SQL from a string (`pg_*`, `lo_*`, `set_config`, `query_to_xml`, `ts_stat`,
-  `dblink`), because SQL inside a string would skip the table check.
+  sequences or reads a query or table named in a string (`pg_*`, `lo_*`, `set_config`, the
+  `*_to_xml*` family, `ts_stat`, `ts_rewrite`, `dblink`), because a name inside a string would skip
+  the table check.
   Then the session is read-only: Postgres sessions start with `default_transaction_read_only` and
   a `statement_timeout`; SQLite opens the file `mode=ro` with `PRAGMA query_only`.
   Below that, the database itself refuses: the Postgres role must hold no write privilege on any
@@ -50,7 +51,9 @@ ANALYST_DB=/path/to/your.db uv run data-analyst ask "..."
 ANALYST_DATABASE_URL=postgresql://analyst_ro:...@db/analytics uv run data-analyst ask "..."
 ```
 
-For Postgres, connect as a role that can only read; the analyst refuses a role that can write:
+For Postgres, connect as a role that can only read; the analyst refuses a role that can write.
+The role's grants are also the last word on what can be read, so grant it only the tables the
+analyst should see:
 
 ```sql
 CREATE ROLE analyst_ro LOGIN PASSWORD '...';

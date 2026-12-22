@@ -40,12 +40,14 @@ POSTGRES_DENIED = frozenset(
         "nextval",
         "setval",
         "ts_stat",
+        "ts_rewrite",
         "dblink",
         "dblink_exec",
         "copy",
     }
 )
-_POSTGRES_DENIED_PATTERN = re.compile(r"^(pg_|lo_|dblink|txid_)|_to_xml(schema)?$|^query_to_xml")
+# Every *_to_xml* function reads a table, schema or query named in a string.
+_POSTGRES_DENIED_PATTERN = re.compile(r"^(pg_|lo_|dblink|txid_)|_to_xml")
 WRITE_NODES: tuple[type[exp.Expression], ...] = (
     exp.Insert,
     exp.Update,

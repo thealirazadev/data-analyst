@@ -123,6 +123,9 @@ async def test_eval_set_passes_on_postgres(postgres: str) -> None:
         "COPY orders TO '/tmp/x'",
         "SELECT lo_import('/etc/passwd')",
         "SELECT * FROM ts_stat('select 1')",
+        "SELECT table_to_xml_and_xmlschema('other.secrets', true, false, '')",
+        "SELECT schema_to_xml_and_xmlschema('other', true, false, '')",
+        "SELECT ts_rewrite('a'::tsquery, 'SELECT v, v FROM other.secrets')",
     ],
 )
 def test_postgres_parser_refuses(sql: str) -> None:
