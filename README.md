@@ -140,7 +140,8 @@ docker build -t data-analyst . && docker run --rm data-analyst eval
 
 `src/teamcore` is the small core shared by all five agent repos. It is vendored (copied in, the
 same in every repo) so this repo's tests, CI and image depend on nothing outside it. A test fails
-if this copy drifts from the others; `scripts/sync_core.py` copies a change across.
+if this copy changes without its recorded checksums (`tests/core/core.sha256`, the same file in
+every repo); `scripts/sync_core.py` records a change and copies it across.
 
 - **Models propose, code decides.** An `Agent` takes instructions and returns one validated
   pydantic object; a reply that fails validation goes back once with the error. Agents never act.
@@ -181,9 +182,9 @@ uv run pytest --cov=data_analyst --cov=teamcore
 ```
 
 CI runs lint and strict typing, the tests on Python 3.12 and 3.13 against Postgres (including
-the whole eval set through a read-only role) with a 95% coverage floor, the eval set, and a
-Docker build that runs the evals inside the image. Set `TEST_DATABASE_URL` to an owner's URL to
-run the Postgres tests locally.
+the whole eval set through a read-only role) with a 95% coverage floor, the eval set, a Docker
+build that runs the evals inside the image, and an audit of every locked dependency. Set
+`TEST_DATABASE_URL` to an owner's URL to run the Postgres tests locally.
 
 ## Related
 

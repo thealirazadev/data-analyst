@@ -8,8 +8,9 @@ from another repository, so CI and Docker builds never depend on a second repo b
 public. A published package was weighed and set aside for now: it would add a release step and a
 second repository to every change, for code that changes together with the teams that use it.
 
-Copies are kept identical by a check, not by hope. `tests/core/core.sha256` records a checksum of
-every core file and `tests/core/test_vendored.py` fails CI if a copy differs. Change the core in
+`tests/core/core.sha256` records a checksum of every core file and `tests/core/test_vendored.py`
+fails CI if this copy no longer matches it, so an edit can't slip in without being recorded. The
+check is per repository: identical manifests are what show the copies agree. Change the core in
 one repository, run `python scripts/sync_core.py --record`, then `python scripts/sync_core.py
 ../<other repo>` for each of the others.
 
